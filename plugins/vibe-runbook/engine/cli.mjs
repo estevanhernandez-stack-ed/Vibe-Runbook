@@ -5,7 +5,7 @@ import { join, dirname, basename, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scanRunbook } from './scan.mjs';
 import { preflight } from './preflight.mjs';
-import { verifyPin, verifyStatus } from './verify.mjs';
+import { verifyPin, verifyStatus, isSelfAnswering } from './verify.mjs';
 import { assignVerdict } from './verdict.mjs';
 import { renderReport } from './report.mjs';
 import { planRemediation, renderPlan } from './remediate.mjs';
@@ -19,7 +19,19 @@ import { manifestGatherer } from './gather/manifest.mjs';
 // written from the project's point of view -- `git rev-parse --short HEAD`
 // means the project's HEAD -- and running it in the installed plugin directory
 // answers a different question with a straight face.
-const shellIn = (cwd) => (cmd) => execSync(cmd, { encoding: 'utf8', cwd });
+//
+// The environment a pin command runs in has every VIBE_RUNBOOK_*_TOKEN
+// variable removed (review X4-1, 2026-12-01). Preflight refuses to walk
+// without the named environment's token, so that variable was always set
+// when a pin command ran, and a command written in a runbook could read it.
+// A pin command answers "what revision is this"; it has no use for a
+// credential that exists to authenticate the walk's own probes. Every
+// environment's token is removed, not only the named one, and nothing else
+// is touched: PATH and the rest of the environment still reach the command.
+const TOKEN_VAR_RE = /^VIBE_RUNBOOK_.*_TOKEN$/i;
+const withoutTokens = (env) =>
+  Object.fromEntries(Object.entries(env).filter(([name]) => !TOKEN_VAR_RE.test(name)));
+const shellIn = (cwd) => (cmd) => execSync(cmd, { encoding: 'utf8', cwd, env: withoutTokens(process.env) });
 
 const tokenVar = (env) => `VIBE_RUNBOOK_${env.toUpperCase()}_TOKEN`;
 const tokenFor = (env) => process.env[tokenVar(env)];
@@ -240,6 +252,65 @@ export async function runWalk(state, config, { runCommand, probeUrl, tokenNote =
   });
 }
 
+// What a walk would execute, without executing it (review X4-1, 2026-12-01).
+// A walk runs commands through a shell in the project root: a pin that
+// carries a `run:` span, a pin whose command sits in config.pins, a command
+// cached on the claim. Those come from files the person walking may not have
+// written, and nothing used to show them before they ran.
+//
+// The list is not a second reading of the rules. It is runWalk itself, one
+// claim at a time, handed a runner that records the command instead of
+// running it and a probe that never leaves the process. So the cost gate,
+// the shape gate and the order verifyPin resolves a command in are the real
+// ones, and the list cannot drift from what the walk does: a command the
+// walk would reach is on it, and a command the walk would skip (a claim
+// that spends, a pin with no readable value) is not.
+export async function walkCommands(state, config) {
+  const listed = [];
+  for (const c of state.claims ?? []) {
+    const reached = [];
+    await runWalk({ claims: [c] }, config, {
+      runCommand: (cmd) => { reached.push(cmd); return ''; },
+      probeUrl: async () => undefined,
+    });
+    // Where the command came from, in the order verifyPin prefers them.
+    const origin = c.command
+      ? 'cached on the claim in .vibe-runbook/state/claims.json'
+      : isSelfAnswering(c)
+        ? 'the `run:` span in the runbook'
+        : 'config.pins in .vibe-runbook/config.json';
+    for (const command of reached) listed.push({ id: c.id, source: c.source, origin, command });
+  }
+  return listed;
+}
+
+// A command is shown exactly as written, with one exception: a character
+// that would change what a terminal displays (a carriage return, an escape
+// sequence, a bidirectional override) is spelled out as its code point, so
+// the line a person approves cannot be overwritten by the command on it.
+const UNPRINTABLE_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
+const shown = (command) =>
+  String(command).replace(UNPRINTABLE_RE, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`);
+
+export function renderCommandList(listed, root) {
+  const out = [];
+  if (listed.length === 0) {
+    out.push('This walk would run no commands.', '');
+  } else {
+    out.push(
+      `This walk would run ${listed.length} command${listed.length === 1 ? '' : 's, each'} through a shell in ${root}, with your rights:`,
+      '',
+    );
+    listed.forEach((l, i) => {
+      const file = l.source?.file ? String(l.source.file).split(/[\\/]/).pop() : null;
+      const where = file && l.source?.line ? ` at ${file}:${l.source.line}` : '';
+      out.push(`${i + 1}. claim ${l.id}${where}, from ${l.origin}`, `     ${shown(l.command)}`, '');
+    });
+  }
+  out.push('Nothing was run and nothing was probed.');
+  return out.join('\n');
+}
+
 // Guards the CLI dispatch below so importing this file (as tests import
 // runWalk) never runs it -- only executing it directly, as the entry
 // point, does. Paths are resolved through path.resolve rather than
@@ -263,6 +334,20 @@ if (isMain) {
     mkdirSync(dirname(dest), { recursive: true });
     writeFileSync(dest, `${JSON.stringify(out, null, 2)}\n`, 'utf8');
     console.log(`scanned ${out.claims.length} claims, confidence ${out.coverage.confidence}`);
+  } else if (command === 'walk' && process.argv.includes('--list-commands')) {
+    // Internal to the walk skill, which runs this first and shows the result
+    // to the user before any walk (review X4-1, 2026-12-01). Deliberately
+    // absent from the usage line: it is the listing step of a walk, not a
+    // command of its own. It needs no credential and takes none: nothing is
+    // probed, nothing is run, and the claims cache is not rewritten.
+    let state;
+    try {
+      state = JSON.parse(readFileSync(statePath(root), 'utf8'));
+    } catch {
+      console.error('no cached scan; run `vibe-runbook scan --runbook <path> --project <path>` first');
+      process.exit(1);
+    }
+    console.log(renderCommandList(await walkCommands(state, loadConfig(root)), root));
   } else if (command === 'walk') {
     const env = arg('env');
     if (!env) { console.error('walk needs --env <name>; there is no default environment'); process.exit(1); }
