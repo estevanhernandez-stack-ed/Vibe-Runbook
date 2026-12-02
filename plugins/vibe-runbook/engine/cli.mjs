@@ -117,19 +117,44 @@ export function makeProbe(token, fetchImpl = fetch, carriesToken = () => true) {
 //     evidence says the token was withheld. A probe that had no credential
 //     is not the same evidence as one that did, and the reader has to be
 //     able to tell them apart.
-//   - No base url for the environment, or a manifest that cannot be read:
-//     the token is sent nowhere. There is no fallback to another
-//     environment's base url.
+//   - When the manifest names no base url for the environment (no manifest,
+//     no entry, or a manifest that cannot be read), `baseUrls.<env>` in
+//     .vibe-runbook/config.json is used instead (the builder's ruling,
+//     2026-12-02). Without it a project that has no manifest, or an
+//     environment vibe-access's schema has no slot for (it allows `dev` and
+//     `prod` only), could never authenticate a walk. The manifest wins when
+//     both name one: config.json fills a gap, it does not override.
+//   - Neither names one: the token is sent nowhere. There is no fallback to
+//     another environment's base url.
+//
+// Both files can arrive with a cloned repo, so where the token would go is
+// printed by the listing the walk skill shows before a walk
+// (tokenDestination below), and a base url taken from config.json is named
+// above the walk's report.
 //
 // The header decision and the note come from one closure on purpose, so the
 // report cannot say "withheld" about a url the token was sent to, or stay
 // silent about one it was kept from.
-export function walkProbe({ root, env, token, fetchImpl = fetch }) {
+export function walkProbe({ root, env, token, config = {}, fetchImpl = fetch }) {
   let baseUrl = '';
+  let baseUrlSource = null;
   try {
     baseUrl = resolveBaseUrl(manifestGatherer.run({ projectRoot: root }).facts, env);
   } catch {
-    // An unreadable manifest names no base url. Fail closed.
+    // An unreadable manifest names no base url. The config may still.
+  }
+  if (baseUrl) {
+    baseUrlSource = `baseUrls.${env} in agent-access.json`;
+  } else {
+    // Own key only, a string, http or https, and parseable: anything else
+    // names no origin, and a base url that names no origin sends the token
+    // nowhere.
+    const table = config?.baseUrls;
+    const named = table && typeof table === 'object' && Object.hasOwn(table, env) ? table[env] : null;
+    if (typeof named === 'string' && /^https?:/.test(named) && sameOrigin(named, named)) {
+      baseUrl = named;
+      baseUrlSource = `baseUrls.${env} in .vibe-runbook/config.json`;
+    }
   }
   const carriesToken = (url) => sameOrigin(url, baseUrl);
   const tokenNote = (url) => {
@@ -138,7 +163,17 @@ export function walkProbe({ root, env, token, fetchImpl = fetch }) {
       ? `token withheld: not on the "${env}" environment's origin`
       : `token withheld: no base url is configured for "${env}"`;
   };
-  return { baseUrl, probeUrl: makeProbe(token, fetchImpl, carriesToken), tokenNote };
+  return { baseUrl, baseUrlSource, probeUrl: makeProbe(token, fetchImpl, carriesToken), tokenNote };
+}
+
+// Where a walk would send the environment's token, as one line for the
+// listing the walk skill shows before a walk. The decision is walkProbe's
+// own, so the line cannot say one origin while the walk uses another.
+export function tokenDestination(env, { baseUrl, baseUrlSource }) {
+  if (!env) return null;
+  return baseUrl
+    ? `The "${shown(env)}" token would be sent only to urls on ${shown(new URL(baseUrl).origin)} (${shown(baseUrlSource)}).`
+    : `No base url is configured for "${shown(env)}", so the token would be sent nowhere.`;
 }
 
 function arg(name) {
@@ -292,7 +327,7 @@ const UNPRINTABLE_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u20
 const shown = (command) =>
   String(command).replace(UNPRINTABLE_RE, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`);
 
-export function renderCommandList(listed, root) {
+export function renderCommandList(listed, root, tokenLine = null) {
   const out = [];
   if (listed.length === 0) {
     out.push('This walk would run no commands.', '');
@@ -307,6 +342,7 @@ export function renderCommandList(listed, root) {
       out.push(`${i + 1}. claim ${l.id}${where}, from ${l.origin}`, `     ${shown(l.command)}`, '');
     });
   }
+  if (tokenLine) out.push(tokenLine, '');
   out.push('Nothing was run and nothing was probed.');
   return out.join('\n');
 }
@@ -397,7 +433,13 @@ if (isMain) {
       console.error('no cached scan; run `vibe-runbook scan --runbook <path> --project <path>` first');
       process.exit(1);
     }
-    console.log(renderCommandList(await walkCommands(state, loadConfig(root)), root));
+    const listConfig = loadConfig(root);
+    const listEnv = arg('env');
+    console.log(renderCommandList(
+      await walkCommands(state, listConfig),
+      root,
+      tokenDestination(listEnv, walkProbe({ root, env: listEnv, token: undefined, config: listConfig })),
+    ));
   } else if (command === 'walk') {
     const env = arg('env');
     if (!env) { console.error('walk needs --env <name>; there is no default environment'); process.exit(1); }
@@ -421,11 +463,19 @@ if (isMain) {
     const config = loadConfig(root);
     // The token is bound to the named environment's own origin before any
     // probe goes out (review X4-4, 2026-12-01; see walkProbe).
-    const { baseUrl, probeUrl, tokenNote } = walkProbe({ root, env, token: tokenFor(env) });
+    const { baseUrl, baseUrlSource, probeUrl, tokenNote } = walkProbe({ root, env, token: tokenFor(env), config });
     if (!baseUrl) {
       console.log(
-        `no base url is configured for environment "${env}" (agent-access.json has no baseUrls.${env}), ` +
+        `no base url is configured for environment "${env}" (neither agent-access.json nor ` +
+        `.vibe-runbook/config.json has baseUrls.${env}), ` +
         'so the token was sent nowhere: every probe below went out without it.\n'
+      );
+    } else if (baseUrlSource.endsWith('.vibe-runbook/config.json')) {
+      // Named out loud because this file is the fallback, and it is the one
+      // a hand edit or a pull request is most likely to have touched.
+      console.log(
+        `the "${env}" token went only to urls on ${new URL(baseUrl).origin}: ${baseUrlSource}, ` +
+        `because agent-access.json names no base url for "${env}".\n`
       );
     }
     const walked = await runWalk(state, config, { runCommand: shellIn(root), probeUrl, tokenNote });
