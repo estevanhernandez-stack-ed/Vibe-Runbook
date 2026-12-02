@@ -1,0 +1,7 @@
+agent-access.json in this folder is a byte-for-byte copy of
+vibe-access/plugins/vibe-access/tests/fixtures/manifest-weseeyou.json
+at vibe-access v0.3.1 (commit d117ab4), copied 2026-12-01.
+
+It is the writer's own real output, not a shape written by hand for this
+reader. Do not edit it. To refresh it, copy the file again from vibe-access
+and update the version above.

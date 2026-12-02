@@ -28,13 +28,36 @@ export const manifestGatherer = {
       facts.push({ kind: 'base-url', key: env, value: url, source: 'agent-access.json' });
     }
 
-    for (const a of m.affordances ?? []) {
-      facts.push({ kind: 'route', key: a.name, value: a.path, source: 'agent-access.json' });
+    // The shape vibe-access writes (its engine/map.mjs and
+    // schemas/manifest.schema.json): the key is `id`, and method and path
+    // live under `transport`. This used to read `a.name`, `a.method` and
+    // `a.path`, a shape nothing has ever written, so on a real manifest every
+    // route fact came back with no key and no value, no health path was ever
+    // found, and nothing said so (review X1-1, 2026-12-01). An affordance
+    // that cannot be read emits no fact and is counted in a gap instead.
+    const affordances = m.affordances ?? [];
+    let unreadable = 0;
+    for (const a of affordances) {
+      const id = a?.id;
+      const method = a?.transport?.method;
+      const path = a?.transport?.path;
+      if (typeof id !== 'string' || !id || typeof path !== 'string' || !path) {
+        unreadable += 1;
+        continue;
+      }
+      facts.push({ kind: 'route', key: id, value: path, source: 'agent-access.json' });
       // Only a prod-safe read is a health candidate. A mutating or dev-only
       // affordance must never be proposed as something to poll.
-      if (a.method === 'GET' && a.tier === 'prod-safe') {
-        facts.push({ kind: 'health-path', key: a.name, value: a.path, source: 'agent-access.json' });
+      if (method === 'GET' && a.tier === 'prod-safe') {
+        facts.push({ kind: 'health-path', key: id, value: path, source: 'agent-access.json' });
       }
+    }
+    if (unreadable > 0) {
+      gaps.push(
+        `${unreadable} of ${affordances.length} affordances in agent-access.json could not be read ` +
+        '(each needs an `id` and a `transport` with `method` and `path`, the shape vibe-access writes), ' +
+        'so no routes or health checks were drafted from them'
+      );
     }
 
     return makeEvidence('manifest', { facts, gaps });
