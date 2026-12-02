@@ -73,7 +73,7 @@ const pick = (facts, kind) => facts.filter((f) => f.kind === kind);
 //     nothing else. A missing key is a stub, never a fallback to another
 //     host -- falling back is how a "green" run against the wrong target
 //     gets recorded as evidence.
-function resolveBaseUrl(facts, env) {
+export function resolveBaseUrl(facts, env) {
   if (!env) return '';
   // A repo's own remote is not a service base -- git.mjs legitimately emits
   // a base-url fact for any https-shaped remote, and without this exclusion
@@ -102,7 +102,7 @@ function resolveBaseUrl(facts, env) {
 // default port does not read as a different host -- and any url that will
 // not parse is not a match, because an unparseable url cannot be shown to
 // be the named one.
-function sameOrigin(a, b) {
+export function sameOrigin(a, b) {
   if (!a || !b) return false;
   try {
     return new URL(a).origin === new URL(b).origin;
