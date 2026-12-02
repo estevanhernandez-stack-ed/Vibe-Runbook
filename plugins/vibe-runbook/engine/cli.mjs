@@ -5,19 +5,33 @@ import { join, dirname, basename, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scanRunbook } from './scan.mjs';
 import { preflight } from './preflight.mjs';
-import { verifyPin, verifyStatus } from './verify.mjs';
+import { verifyPin, verifyStatus, isSelfAnswering } from './verify.mjs';
 import { assignVerdict } from './verdict.mjs';
 import { renderReport } from './report.mjs';
 import { planRemediation, renderPlan } from './remediate.mjs';
 import { backupFile } from './backup.mjs';
-import { authorRunbook } from './author.mjs';
+import { authorRunbook, authorProbePlan } from './author.mjs';
+import { resolveBaseUrl, sameOrigin } from './compose.mjs';
+import { manifestGatherer } from './gather/manifest.mjs';
 
 // Bound to the project root, not to wherever the engine happens to be running
 // from (Fix 5, 2026-08-14 final review). A pin's verification command is
 // written from the project's point of view -- `git rev-parse --short HEAD`
 // means the project's HEAD -- and running it in the installed plugin directory
 // answers a different question with a straight face.
-const shellIn = (cwd) => (cmd) => execSync(cmd, { encoding: 'utf8', cwd });
+//
+// The environment a pin command runs in has every VIBE_RUNBOOK_*_TOKEN
+// variable removed (review X4-1, 2026-12-01). Preflight refuses to walk
+// without the named environment's token, so that variable was always set
+// when a pin command ran, and a command written in a runbook could read it.
+// A pin command answers "what revision is this"; it has no use for a
+// credential that exists to authenticate the walk's own probes. Every
+// environment's token is removed, not only the named one, and nothing else
+// is touched: PATH and the rest of the environment still reach the command.
+const TOKEN_VAR_RE = /^VIBE_RUNBOOK_.*_TOKEN$/i;
+const withoutTokens = (env) =>
+  Object.fromEntries(Object.entries(env).filter(([name]) => !TOKEN_VAR_RE.test(name)));
+const shellIn = (cwd) => (cmd) => execSync(cmd, { encoding: 'utf8', cwd, env: withoutTokens(process.env) });
 
 const tokenVar = (env) => `VIBE_RUNBOOK_${env.toUpperCase()}_TOKEN`;
 const tokenFor = (env) => process.env[tokenVar(env)];
@@ -57,9 +71,16 @@ const credentialFor = (env) => {
 // real binding takes `fetch` by default. The token authenticates the request
 // and appears nowhere else -- not in evidence, not in the persisted claim, not
 // in the report (guide invariant 5).
-export function makeProbe(token, fetchImpl = fetch) {
-  const headers = token ? { Authorization: `Bearer ${token}` } : {};
+//
+// `carriesToken` decides, per url, whether the header goes out at all (review
+// X4-4, 2026-12-01). The header used to be built once and attached to every
+// url the probe was handed. The default keeps that for `author`, whose urls
+// compose.mjs has already bound to the named environment's origin; the walk
+// passes a real check (walkProbe below), because its urls come from a config
+// file that names no environment.
+export function makeProbe(token, fetchImpl = fetch, carriesToken = () => true) {
   return async function probe(url) {
+    const headers = token && carriesToken(url) ? { Authorization: `Bearer ${token}` } : {};
     try {
       // A 10s AbortSignal keeps a dead or slow endpoint from hanging a walk.
       const res = await fetchImpl(url, { headers, signal: AbortSignal.timeout(10_000) });
@@ -78,6 +99,81 @@ export function makeProbe(token, fetchImpl = fetch) {
       throw cause ? new Error(`${e.message}: ${cause}`) : e;
     }
   };
+}
+
+// The walk's probe, and the only place the walk's token is bound to a url
+// (review X4-4, 2026-12-01). `config.urls` is keyed by claim id with no
+// environment in the key, so `walk --env prod` used to send
+// VIBE_RUNBOOK_PROD_TOKEN to every url in that file: one `:author --env local`
+// had recorded as http://127.0.0.1:3000/..., or one that arrived with a
+// cloned repo. `author` was closed against exactly this on 2026-08-14
+// (compose.mjs: the env NAMES the base url, and a url must be same-origin
+// with it). This is the same rule, with the same two functions, on the walk:
+//
+//   - The token goes only to a url whose origin is the origin of the base
+//     url the manifest gives for the named environment (baseUrls.<env> in
+//     agent-access.json, read the way compose.mjs reads it).
+//   - Any other url is still probed, without the token, and the claim's
+//     evidence says the token was withheld. A probe that had no credential
+//     is not the same evidence as one that did, and the reader has to be
+//     able to tell them apart.
+//   - When the manifest names no base url for the environment (no manifest,
+//     no entry, or a manifest that cannot be read), `baseUrls.<env>` in
+//     .vibe-runbook/config.json is used instead (the builder's ruling,
+//     2026-12-02). Without it a project that has no manifest, or an
+//     environment vibe-access's schema has no slot for (it allows `dev` and
+//     `prod` only), could never authenticate a walk. The manifest wins when
+//     both name one: config.json fills a gap, it does not override.
+//   - Neither names one: the token is sent nowhere. There is no fallback to
+//     another environment's base url.
+//
+// Both files can arrive with a cloned repo, so where the token would go is
+// printed by the listing the walk skill shows before a walk
+// (tokenDestination below), and a base url taken from config.json is named
+// above the walk's report.
+//
+// The header decision and the note come from one closure on purpose, so the
+// report cannot say "withheld" about a url the token was sent to, or stay
+// silent about one it was kept from.
+export function walkProbe({ root, env, token, config = {}, fetchImpl = fetch }) {
+  let baseUrl = '';
+  let baseUrlSource = null;
+  try {
+    baseUrl = resolveBaseUrl(manifestGatherer.run({ projectRoot: root }).facts, env);
+  } catch {
+    // An unreadable manifest names no base url. The config may still.
+  }
+  if (baseUrl) {
+    baseUrlSource = `baseUrls.${env} in agent-access.json`;
+  } else {
+    // Own key only, a string, http or https, and parseable: anything else
+    // names no origin, and a base url that names no origin sends the token
+    // nowhere.
+    const table = config?.baseUrls;
+    const named = table && typeof table === 'object' && Object.hasOwn(table, env) ? table[env] : null;
+    if (typeof named === 'string' && /^https?:/.test(named) && sameOrigin(named, named)) {
+      baseUrl = named;
+      baseUrlSource = `baseUrls.${env} in .vibe-runbook/config.json`;
+    }
+  }
+  const carriesToken = (url) => sameOrigin(url, baseUrl);
+  const tokenNote = (url) => {
+    if (carriesToken(url)) return null;
+    return baseUrl
+      ? `token withheld: not on the "${env}" environment's origin`
+      : `token withheld: no base url is configured for "${env}"`;
+  };
+  return { baseUrl, baseUrlSource, probeUrl: makeProbe(token, fetchImpl, carriesToken), tokenNote };
+}
+
+// Where a walk would send the environment's token, as one line for the
+// listing the walk skill shows before a walk. The decision is walkProbe's
+// own, so the line cannot say one origin while the walk uses another.
+export function tokenDestination(env, { baseUrl, baseUrlSource }) {
+  if (!env) return null;
+  return baseUrl
+    ? `The "${shown(env)}" token would be sent only to urls on ${shown(new URL(baseUrl).origin)} (${shown(baseUrlSource)}).`
+    : `No base url is configured for "${shown(env)}", so the token would be sent nowhere.`;
 }
 
 function arg(name) {
@@ -125,7 +221,13 @@ function resolveUrl(claim, config) {
 // what it returns drives the verdict, no network and no shell involved. The
 // CLI entry point below is the only caller that passes the real bindings
 // (shell, makeProbe(token)).
-export async function runWalk(state, config, { runCommand, probeUrl }) {
+//
+// `tokenNote` (review X4-4, 2026-12-01) answers, for a url, whether the
+// environment's token was withheld from its probe and why, or null when it
+// was not. It leads the evidence rather than trailing it because report.mjs
+// caps an evidence line at a fixed width and a long url would push a trailing
+// note off the end.
+export async function runWalk(state, config, { runCommand, probeUrl, tokenNote = () => null }) {
   // verifyStatus calls its httpProbe argument synchronously and expects a
   // return value back, not a Promise -- that contract in verify.mjs does
   // not change. probeUrl is inherently async (fetch, or a stub standing in
@@ -174,10 +276,125 @@ export async function runWalk(state, config, { runCommand, probeUrl }) {
       // that call; assignVerdict gets the original, unmodified claim.
       const url = resolveUrl(c, config);
       const checkResult = verifyStatus({ ...c, url }, { httpProbe: probe });
+      const note = url ? tokenNote(url) : null;
+      if (note) {
+        const field = checkResult.blocked ? 'blocked' : 'evidence';
+        checkResult[field] = `[${note}] ${checkResult[field]}`;
+      }
       return assignVerdict(c, checkResult);
     }
     return assignVerdict(c, null);
   });
+}
+
+// What a walk would execute, without executing it (review X4-1, 2026-12-01).
+// A walk runs commands through a shell in the project root: a pin that
+// carries a `run:` span, a pin whose command sits in config.pins, a command
+// cached on the claim. Those come from files the person walking may not have
+// written, and nothing used to show them before they ran.
+//
+// The list is not a second reading of the rules. It is runWalk itself, one
+// claim at a time, handed a runner that records the command instead of
+// running it and a probe that never leaves the process. So the cost gate,
+// the shape gate and the order verifyPin resolves a command in are the real
+// ones, and the list cannot drift from what the walk does: a command the
+// walk would reach is on it, and a command the walk would skip (a claim
+// that spends, a pin with no readable value) is not.
+export async function walkCommands(state, config) {
+  const listed = [];
+  for (const c of state.claims ?? []) {
+    const reached = [];
+    await runWalk({ claims: [c] }, config, {
+      runCommand: (cmd) => { reached.push(cmd); return ''; },
+      probeUrl: async () => undefined,
+    });
+    // Where the command came from, in the order verifyPin prefers them.
+    const origin = c.command
+      ? 'cached on the claim in .vibe-runbook/state/claims.json'
+      : isSelfAnswering(c)
+        ? 'the `run:` span in the runbook'
+        : 'config.pins in .vibe-runbook/config.json';
+    for (const command of reached) listed.push({ id: c.id, source: c.source, origin, command });
+  }
+  return listed;
+}
+
+// A command is shown exactly as written, with one exception: a character
+// that would change what a terminal displays (a carriage return, an escape
+// sequence, a bidirectional override) is spelled out as its code point, so
+// the line a person approves cannot be overwritten by the command on it.
+const UNPRINTABLE_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
+const shown = (command) =>
+  String(command).replace(UNPRINTABLE_RE, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`);
+
+export function renderCommandList(listed, root, tokenLine = null) {
+  const out = [];
+  if (listed.length === 0) {
+    out.push('This walk would run no commands.', '');
+  } else {
+    out.push(
+      `This walk would run ${listed.length} command${listed.length === 1 ? '' : 's, each'} through a shell in ${root}, with your rights:`,
+      '',
+    );
+    listed.forEach((l, i) => {
+      const file = l.source?.file ? String(l.source.file).split(/[\\/]/).pop() : null;
+      const where = file && l.source?.line ? ` at ${file}:${l.source.line}` : '';
+      out.push(`${i + 1}. claim ${l.id}${where}, from ${l.origin}`, `     ${shown(l.command)}`, '');
+    });
+  }
+  if (tokenLine) out.push(tokenLine, '');
+  out.push('Nothing was run and nothing was probed.');
+  return out.join('\n');
+}
+
+// What `author --env` would request, as the author skill shows it before
+// the run (review X1-1b, 2026-12-02). Same posture as renderCommandList
+// above: every address verbatim and numbered, the count in the first line,
+// and what was left out named with its reason. A url comes from a manifest
+// the user may not have written alone, so it goes through `shown` like a
+// command does.
+const SKIP_REASONS = [
+  ['pattern', 'a wildcard or a parameter in the path, and a request to the pattern itself proves nothing'],
+  ['other-origin', 'a full url on another origin than the named environment'],
+  ['no-base-url', 'no base url to join the path to'],
+];
+
+export function renderProbeList(plan) {
+  const out = [];
+  const { env, baseUrl, urls, skipped } = plan;
+  if (!env) {
+    out.push('No --env named, so this run would send no requests. The health section is left as a question.', '');
+  } else if (urls.length === 0) {
+    out.push(
+      baseUrl
+        ? `This run would send no requests: nothing in the manifest is a checkable read on the "${shown(env)}" environment.`
+        : `This run would send no requests: no base url is configured for environment "${shown(env)}" ` +
+          `(agent-access.json has no baseUrls.${shown(env)}).`,
+      '',
+    );
+  } else {
+    out.push(
+      `This run would send ${urls.length} GET request${urls.length === 1 ? '' : 's'} to the "${shown(env)}" environment ` +
+      `(${shown(baseUrl)}), each carrying the ${tokenVar(env)} token as a bearer header:`,
+      '',
+    );
+    urls.forEach((u, i) => out.push(`${i + 1}. ${shown(u)}`));
+    out.push(
+      '',
+      'Each becomes a line under "Is it up" in the runbook saying the path answers 200, ' +
+      'with a visible note beside it when it did not.',
+      '',
+    );
+  }
+  for (const [reason, why] of SKIP_REASONS) {
+    const left = skipped.filter((s) => s.reason === reason);
+    if (left.length === 0) continue;
+    out.push(`Not requested, ${left.length} with ${why}:`);
+    for (const s of left) out.push(`  - ${shown(s.path)}`);
+    out.push('');
+  }
+  out.push('Nothing was requested and nothing was written.');
+  return out.join('\n');
 }
 
 // Guards the CLI dispatch below so importing this file (as tests import
@@ -203,6 +420,26 @@ if (isMain) {
     mkdirSync(dirname(dest), { recursive: true });
     writeFileSync(dest, `${JSON.stringify(out, null, 2)}\n`, 'utf8');
     console.log(`scanned ${out.claims.length} claims, confidence ${out.coverage.confidence}`);
+  } else if (command === 'walk' && process.argv.includes('--list-commands')) {
+    // Internal to the walk skill, which runs this first and shows the result
+    // to the user before any walk (review X4-1, 2026-12-01). Deliberately
+    // absent from the usage line: it is the listing step of a walk, not a
+    // command of its own. It needs no credential and takes none: nothing is
+    // probed, nothing is run, and the claims cache is not rewritten.
+    let state;
+    try {
+      state = JSON.parse(readFileSync(statePath(root), 'utf8'));
+    } catch {
+      console.error('no cached scan; run `vibe-runbook scan --runbook <path> --project <path>` first');
+      process.exit(1);
+    }
+    const listConfig = loadConfig(root);
+    const listEnv = arg('env');
+    console.log(renderCommandList(
+      await walkCommands(state, listConfig),
+      root,
+      tokenDestination(listEnv, walkProbe({ root, env: listEnv, token: undefined, config: listConfig })),
+    ));
   } else if (command === 'walk') {
     const env = arg('env');
     if (!env) { console.error('walk needs --env <name>; there is no default environment'); process.exit(1); }
@@ -224,10 +461,24 @@ if (isMain) {
     }
 
     const config = loadConfig(root);
-    const walked = await runWalk(state, config, {
-      runCommand: shellIn(root),
-      probeUrl: makeProbe(tokenFor(env)),
-    });
+    // The token is bound to the named environment's own origin before any
+    // probe goes out (review X4-4, 2026-12-01; see walkProbe).
+    const { baseUrl, baseUrlSource, probeUrl, tokenNote } = walkProbe({ root, env, token: tokenFor(env), config });
+    if (!baseUrl) {
+      console.log(
+        `no base url is configured for environment "${env}" (neither agent-access.json nor ` +
+        `.vibe-runbook/config.json has baseUrls.${env}), ` +
+        'so the token was sent nowhere: every probe below went out without it.\n'
+      );
+    } else if (baseUrlSource.endsWith('.vibe-runbook/config.json')) {
+      // Named out loud because this file is the fallback, and it is the one
+      // a hand edit or a pull request is most likely to have touched.
+      console.log(
+        `the "${env}" token went only to urls on ${new URL(baseUrl).origin}: ${baseUrlSource}, ` +
+        `because agent-access.json names no base url for "${env}".\n`
+      );
+    }
+    const walked = await runWalk(state, config, { runCommand: shellIn(root), probeUrl, tokenNote });
 
     writeFileSync(dest, `${JSON.stringify({ ...state, env, claims: walked }, null, 2)}\n`, 'utf8');
     // Review Fix 5 (coordinator round): scan.mjs caches `stubs` on every
@@ -301,6 +552,14 @@ if (isMain) {
         );
       }
     }
+  } else if (command === 'author' && process.argv.includes('--list-probes')) {
+    // Internal to the author skill, which runs this first and shows the
+    // result to the user before any `--env` run (review X1-1b, 2026-12-02).
+    // Deliberately absent from the usage line, like `walk --list-commands`:
+    // it is the listing step of an author run, not a command of its own. It
+    // needs no credential and takes none: nothing is requested, no command
+    // is run, and no runbook, proposal or config is written.
+    console.log(renderProbeList(authorProbePlan({ projectRoot: root, env: arg('env') })));
   } else if (command === 'author') {
     // The other mutating path, and it never touches an existing runbook --
     // see author.mjs's own "never clobbers" comment. A generated document is
