@@ -6,7 +6,7 @@ import { runGatherers } from './gather/contract.mjs';
 import { sourceGatherer } from './gather/source.mjs';
 import { gitGatherer } from './gather/git.mjs';
 import { manifestGatherer } from './gather/manifest.mjs';
-import { compose } from './compose.mjs';
+import { compose, healthProbePlan } from './compose.mjs';
 import { emitRunbook } from './emit.mjs';
 import { scanRunbook } from './scan.mjs';
 import { backupFile } from './backup.mjs';
@@ -48,6 +48,35 @@ export function verifyDrafts(sections, { runCommand, probeUrl }) {
 }
 
 const GATHERERS = [sourceGatherer, gitGatherer, manifestGatherer];
+
+// What an `--env` run would request, without requesting it (review X1-1b,
+// 2026-12-02). `:author --env` sends one authenticated GET for every
+// prod-safe read in the manifest, and nothing used to show them first: 42
+// requests on vibe-access's own manifest, to an environment the user named
+// and a list of addresses they never saw.
+//
+// The list is not a second reading of the rules. It is the same gather and
+// the same healthProbePlan the run composes from, so a url the run would
+// request is on it and one the run would leave out is under `skipped` with
+// its reason. `urls` is de-duplicated the way authorRunbook de-duplicates
+// before it probes, so its length is the number of requests.
+//
+// It runs nothing: the gatherers are handed a runner that refuses, so the
+// git gatherer reports a gap instead of shelling out. No health candidate
+// comes from git, and resolveBaseUrl never takes a base url from it.
+export function authorProbePlan(ctx) {
+  const evidence = runGatherers(GATHERERS, {
+    ...ctx,
+    runCommand: () => { throw new Error('a probe listing runs no commands'); },
+  });
+  const plan = healthProbePlan(evidence.facts, ctx.env);
+  return {
+    env: ctx.env,
+    baseUrl: plan.baseUrl,
+    urls: [...new Set(plan.probes.map((p) => p.url))],
+    skipped: plan.skipped,
+  };
+}
 
 // Review Fix 1 (coordinator round): `target.replace(/\.md$/, suffix)` returns
 // the string UNCHANGED when the pattern does not match -- and it only ever

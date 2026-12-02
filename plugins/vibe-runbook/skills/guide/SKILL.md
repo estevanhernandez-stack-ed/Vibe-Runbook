@@ -24,7 +24,9 @@ only on `author`.
 `--env` is required on `walk` and gates every live probe on `author`. Named on
 `author`, it selects the base url by that exact key and puts the run behind the
 same credential preflight a walk goes through. Omitted on `author`, nothing is
-probed at all and the health section emits its question instead. There is no
+probed at all and the health section emits its question instead. Named, the
+author skill lists every request the run would send and gets a yes first, and a
+path with a wildcard or a parameter in it is never requested. There is no
 inference from a base url's position in a manifest — that is how a production
 token reaches a localhost listener.
 
