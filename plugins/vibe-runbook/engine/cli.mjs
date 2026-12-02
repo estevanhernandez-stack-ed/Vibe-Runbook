@@ -10,7 +10,7 @@ import { assignVerdict } from './verdict.mjs';
 import { renderReport } from './report.mjs';
 import { planRemediation, renderPlan } from './remediate.mjs';
 import { backupFile } from './backup.mjs';
-import { authorRunbook } from './author.mjs';
+import { authorRunbook, authorProbePlan } from './author.mjs';
 import { resolveBaseUrl, sameOrigin } from './compose.mjs';
 import { manifestGatherer } from './gather/manifest.mjs';
 
@@ -311,6 +311,56 @@ export function renderCommandList(listed, root) {
   return out.join('\n');
 }
 
+// What `author --env` would request, as the author skill shows it before
+// the run (review X1-1b, 2026-12-02). Same posture as renderCommandList
+// above: every address verbatim and numbered, the count in the first line,
+// and what was left out named with its reason. A url comes from a manifest
+// the user may not have written alone, so it goes through `shown` like a
+// command does.
+const SKIP_REASONS = [
+  ['pattern', 'a wildcard or a parameter in the path, and a request to the pattern itself proves nothing'],
+  ['other-origin', 'a full url on another origin than the named environment'],
+  ['no-base-url', 'no base url to join the path to'],
+];
+
+export function renderProbeList(plan) {
+  const out = [];
+  const { env, baseUrl, urls, skipped } = plan;
+  if (!env) {
+    out.push('No --env named, so this run would send no requests. The health section is left as a question.', '');
+  } else if (urls.length === 0) {
+    out.push(
+      baseUrl
+        ? `This run would send no requests: nothing in the manifest is a checkable read on the "${shown(env)}" environment.`
+        : `This run would send no requests: no base url is configured for environment "${shown(env)}" ` +
+          `(agent-access.json has no baseUrls.${shown(env)}).`,
+      '',
+    );
+  } else {
+    out.push(
+      `This run would send ${urls.length} GET request${urls.length === 1 ? '' : 's'} to the "${shown(env)}" environment ` +
+      `(${shown(baseUrl)}), each carrying the ${tokenVar(env)} token as a bearer header:`,
+      '',
+    );
+    urls.forEach((u, i) => out.push(`${i + 1}. ${shown(u)}`));
+    out.push(
+      '',
+      'Each becomes a line under "Is it up" in the runbook saying the path answers 200, ' +
+      'with a visible note beside it when it did not.',
+      '',
+    );
+  }
+  for (const [reason, why] of SKIP_REASONS) {
+    const left = skipped.filter((s) => s.reason === reason);
+    if (left.length === 0) continue;
+    out.push(`Not requested, ${left.length} with ${why}:`);
+    for (const s of left) out.push(`  - ${shown(s.path)}`);
+    out.push('');
+  }
+  out.push('Nothing was requested and nothing was written.');
+  return out.join('\n');
+}
+
 // Guards the CLI dispatch below so importing this file (as tests import
 // runWalk) never runs it -- only executing it directly, as the entry
 // point, does. Paths are resolved through path.resolve rather than
@@ -452,6 +502,14 @@ if (isMain) {
         );
       }
     }
+  } else if (command === 'author' && process.argv.includes('--list-probes')) {
+    // Internal to the author skill, which runs this first and shows the
+    // result to the user before any `--env` run (review X1-1b, 2026-12-02).
+    // Deliberately absent from the usage line, like `walk --list-commands`:
+    // it is the listing step of an author run, not a command of its own. It
+    // needs no credential and takes none: nothing is requested, no command
+    // is run, and no runbook, proposal or config is written.
+    console.log(renderProbeList(authorProbePlan({ projectRoot: root, env: arg('env') })));
   } else if (command === 'author') {
     // The other mutating path, and it never touches an existing runbook --
     // see author.mjs's own "never clobbers" comment. A generated document is
