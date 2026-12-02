@@ -11,6 +11,8 @@ import { renderReport } from './report.mjs';
 import { planRemediation, renderPlan } from './remediate.mjs';
 import { backupFile } from './backup.mjs';
 import { authorRunbook } from './author.mjs';
+import { resolveBaseUrl, sameOrigin } from './compose.mjs';
+import { manifestGatherer } from './gather/manifest.mjs';
 
 // Bound to the project root, not to wherever the engine happens to be running
 // from (Fix 5, 2026-08-14 final review). A pin's verification command is
@@ -57,9 +59,16 @@ const credentialFor = (env) => {
 // real binding takes `fetch` by default. The token authenticates the request
 // and appears nowhere else -- not in evidence, not in the persisted claim, not
 // in the report (guide invariant 5).
-export function makeProbe(token, fetchImpl = fetch) {
-  const headers = token ? { Authorization: `Bearer ${token}` } : {};
+//
+// `carriesToken` decides, per url, whether the header goes out at all (review
+// X4-4, 2026-12-01). The header used to be built once and attached to every
+// url the probe was handed. The default keeps that for `author`, whose urls
+// compose.mjs has already bound to the named environment's origin; the walk
+// passes a real check (walkProbe below), because its urls come from a config
+// file that names no environment.
+export function makeProbe(token, fetchImpl = fetch, carriesToken = () => true) {
   return async function probe(url) {
+    const headers = token && carriesToken(url) ? { Authorization: `Bearer ${token}` } : {};
     try {
       // A 10s AbortSignal keeps a dead or slow endpoint from hanging a walk.
       const res = await fetchImpl(url, { headers, signal: AbortSignal.timeout(10_000) });
@@ -78,6 +87,46 @@ export function makeProbe(token, fetchImpl = fetch) {
       throw cause ? new Error(`${e.message}: ${cause}`) : e;
     }
   };
+}
+
+// The walk's probe, and the only place the walk's token is bound to a url
+// (review X4-4, 2026-12-01). `config.urls` is keyed by claim id with no
+// environment in the key, so `walk --env prod` used to send
+// VIBE_RUNBOOK_PROD_TOKEN to every url in that file: one `:author --env local`
+// had recorded as http://127.0.0.1:3000/..., or one that arrived with a
+// cloned repo. `author` was closed against exactly this on 2026-08-14
+// (compose.mjs: the env NAMES the base url, and a url must be same-origin
+// with it). This is the same rule, with the same two functions, on the walk:
+//
+//   - The token goes only to a url whose origin is the origin of the base
+//     url the manifest gives for the named environment (baseUrls.<env> in
+//     agent-access.json, read the way compose.mjs reads it).
+//   - Any other url is still probed, without the token, and the claim's
+//     evidence says the token was withheld. A probe that had no credential
+//     is not the same evidence as one that did, and the reader has to be
+//     able to tell them apart.
+//   - No base url for the environment, or a manifest that cannot be read:
+//     the token is sent nowhere. There is no fallback to another
+//     environment's base url.
+//
+// The header decision and the note come from one closure on purpose, so the
+// report cannot say "withheld" about a url the token was sent to, or stay
+// silent about one it was kept from.
+export function walkProbe({ root, env, token, fetchImpl = fetch }) {
+  let baseUrl = '';
+  try {
+    baseUrl = resolveBaseUrl(manifestGatherer.run({ projectRoot: root }).facts, env);
+  } catch {
+    // An unreadable manifest names no base url. Fail closed.
+  }
+  const carriesToken = (url) => sameOrigin(url, baseUrl);
+  const tokenNote = (url) => {
+    if (carriesToken(url)) return null;
+    return baseUrl
+      ? `token withheld: not on the "${env}" environment's origin`
+      : `token withheld: no base url is configured for "${env}"`;
+  };
+  return { baseUrl, probeUrl: makeProbe(token, fetchImpl, carriesToken), tokenNote };
 }
 
 function arg(name) {
@@ -125,7 +174,13 @@ function resolveUrl(claim, config) {
 // what it returns drives the verdict, no network and no shell involved. The
 // CLI entry point below is the only caller that passes the real bindings
 // (shell, makeProbe(token)).
-export async function runWalk(state, config, { runCommand, probeUrl }) {
+//
+// `tokenNote` (review X4-4, 2026-12-01) answers, for a url, whether the
+// environment's token was withheld from its probe and why, or null when it
+// was not. It leads the evidence rather than trailing it because report.mjs
+// caps an evidence line at a fixed width and a long url would push a trailing
+// note off the end.
+export async function runWalk(state, config, { runCommand, probeUrl, tokenNote = () => null }) {
   // verifyStatus calls its httpProbe argument synchronously and expects a
   // return value back, not a Promise -- that contract in verify.mjs does
   // not change. probeUrl is inherently async (fetch, or a stub standing in
@@ -174,6 +229,11 @@ export async function runWalk(state, config, { runCommand, probeUrl }) {
       // that call; assignVerdict gets the original, unmodified claim.
       const url = resolveUrl(c, config);
       const checkResult = verifyStatus({ ...c, url }, { httpProbe: probe });
+      const note = url ? tokenNote(url) : null;
+      if (note) {
+        const field = checkResult.blocked ? 'blocked' : 'evidence';
+        checkResult[field] = `[${note}] ${checkResult[field]}`;
+      }
       return assignVerdict(c, checkResult);
     }
     return assignVerdict(c, null);
@@ -224,10 +284,16 @@ if (isMain) {
     }
 
     const config = loadConfig(root);
-    const walked = await runWalk(state, config, {
-      runCommand: shellIn(root),
-      probeUrl: makeProbe(tokenFor(env)),
-    });
+    // The token is bound to the named environment's own origin before any
+    // probe goes out (review X4-4, 2026-12-01; see walkProbe).
+    const { baseUrl, probeUrl, tokenNote } = walkProbe({ root, env, token: tokenFor(env) });
+    if (!baseUrl) {
+      console.log(
+        `no base url is configured for environment "${env}" (agent-access.json has no baseUrls.${env}), ` +
+        'so the token was sent nowhere: every probe below went out without it.\n'
+      );
+    }
+    const walked = await runWalk(state, config, { runCommand: shellIn(root), probeUrl, tokenNote });
 
     writeFileSync(dest, `${JSON.stringify({ ...state, env, claims: walked }, null, 2)}\n`, 'utf8');
     // Review Fix 5 (coordinator round): scan.mjs caches `stubs` on every

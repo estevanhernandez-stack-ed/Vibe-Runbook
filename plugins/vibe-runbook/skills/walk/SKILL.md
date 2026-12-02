@@ -28,7 +28,15 @@ What the engine does, and what you are responsible for reading back:
    it is missing, printing the exact ask. Never substitute a different
    environment and never invent a token. The same credential is sent as the
    probe's `Authorization: Bearer` header, so a walk without it would report
-   401s as failures against a runbook telling the truth.
+   401s as failures against a runbook telling the truth. It is sent only to
+   urls on the origin of the named environment's base url, which is
+   `baseUrls.<env>` in the project's `agent-access.json`. A url on any other
+   origin is still probed, without the token, and its claim's evidence opens
+   with `[token withheld: ...]`. When the manifest names no base url for the
+   environment the engine says so above the report and sends the token
+   nowhere. Read both back; a verdict from a probe that carried no token is
+   not the same evidence as one that did. Never work around a withheld token
+   by editing `baseUrls`: which host an environment owns is the user's call.
 2. Enumerate the target surface from the contract source, exhaustively.
 3. Verify pins and status assertions only.
 4. Assign verdicts. Receipts become QUESTION, humans become HUMAN, anything
