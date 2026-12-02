@@ -1,11 +1,36 @@
 {
-  "schemaVersion": "1.0.0",
+  "schemaVersion": 1,
   "app": "demo-app",
   "adapter": "firebase-functions",
+  "generatedAt": "2026-01-01T00:00:00.000Z",
   "baseUrls": { "prod": "https://demo.example.com", "dev": "http://localhost:5001" },
   "discoveryRoute": "/api/_discovery",
   "affordances": [
-    { "name": "health", "method": "GET", "path": "/api/health", "tier": "prod-safe" },
-    { "name": "seed", "method": "POST", "path": "/api/seed", "tier": "dev-only" }
+    {
+      "id": "health",
+      "description": "Read: GET /api/health",
+      "tier": "prod-safe",
+      "kind": "read",
+      "transport": { "type": "http", "method": "GET", "path": "/api/health" },
+      "input": null,
+      "output": null,
+      "auth": "none",
+      "sourceRef": "functions/src/health.js",
+      "origin": "existing",
+      "verified": { "status": "unverified" }
+    },
+    {
+      "id": "seed",
+      "description": "Seed: POST /api/seed",
+      "tier": "dev",
+      "kind": "seed",
+      "transport": { "type": "http", "method": "POST", "path": "/api/seed" },
+      "input": null,
+      "output": null,
+      "auth": "none",
+      "sourceRef": "functions/src/seed.js",
+      "origin": "existing",
+      "verified": { "status": "unverified" }
+    }
   ]
 }

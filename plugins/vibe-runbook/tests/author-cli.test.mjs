@@ -173,7 +173,7 @@ test('an absolute health path on another origin is never probed under a named en
   const manifestPath = join(d, 'agent-access.json');
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
   // prod is a real remote host; the affordance points at the operator's box.
-  manifest.affordances[0].path = 'http://127.0.0.1:8792/api/health';
+  manifest.affordances[0].transport.path = 'http://127.0.0.1:8792/api/health';
   writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
 
   let probes = 0;
