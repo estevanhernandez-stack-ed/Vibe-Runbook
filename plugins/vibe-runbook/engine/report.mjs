@@ -163,6 +163,7 @@ export function renderReport({ runbook, env, claims, coverage, stubs = [] }) {
     for (const [raw, n] of costLines) out.push(`- ${raw} × ${n}`);
     out.push('', 'Nothing above was spent.', '');
     out.push('You can **authorize** these and run them yourself, or **rewrite** the claims so they do not need spending.', '');
+    out.push('If a section here costs nothing, say so in its heading with `· no spend`, then scan again.', '');
   }
 
   const fixable = claims.filter((c) => c.verdict === 'FAIL' && pickTemplate(c));

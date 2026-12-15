@@ -45,7 +45,9 @@ behavior, not code.
    the wrong target reads as evidence.
 3. **Enumeration is mechanical and exhaustive.** Never sample. Always report
    `checked N of M enumerated`.
-4. **Nothing spends.** Report SPENDS and what a full walk would cost.
+4. **A claim marked as spending is never run.** Report SPENDS and what a full
+   walk would cost. The mark is the heading's wording; a cost the runbook never
+   puts in a heading is not seen, so the command list and the user's yes cover it.
 5. **Never print a secret.** Shapes, statuses and counts only.
 6. **The contract source beats the guess.** When a runbook is ambiguous about an
    interface, read the actual route table or client definition. A guessed path

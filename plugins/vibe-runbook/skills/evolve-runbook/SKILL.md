@@ -5,7 +5,7 @@ description: This skill should be used when the user says "/vibe-runbook:evolve-
 
 # vibe-runbook evolve
 
-**The data home is resolved and never written to (still true at 0.2.1).** Nothing logs a
+**The data home is resolved and never written to (still true at 0.2.3).** Nothing logs a
 session yet, so the directory this skill reads is empty by construction. Say
 that plainly instead of reporting "no signal found", which reads as "nothing
 went wrong" — the loop has no well to draw from until a release wires session logging and says so in the CHANGELOG.

@@ -7,6 +7,7 @@ import { scanRunbook } from './scan.mjs';
 import { preflight } from './preflight.mjs';
 import { verifyPin, verifyStatus, isSelfAnswering } from './verify.mjs';
 import { assignVerdict } from './verdict.mjs';
+import { wouldSpend } from './cost.mjs';
 import { renderReport } from './report.mjs';
 import { planRemediation, renderPlan } from './remediate.mjs';
 import { backupFile } from './backup.mjs';
@@ -239,7 +240,7 @@ export async function runWalk(state, config, { runCommand, probeUrl, tokenNote =
   const probeResults = new Map();
   for (const c of state.claims) {
     if (c.shape !== 'status-assertion') continue;
-    if ((c.cost?.count ?? 0) > 0) continue; // never probes a claim that spends
+    if (wouldSpend(c.cost)) continue; // never probes a claim that spends
     const url = resolveUrl(c, config);
     if (!url || probeResults.has(url)) continue;
     try {
@@ -261,7 +262,7 @@ export async function runWalk(state, config, { runCommand, probeUrl, tokenNote =
     // (verdict.mjs) always ran too late to stop the spend it exists to
     // stop (Fix 1, 2026-08-14 review, caught live with a sentinel file). A
     // cost-flagged claim must never reach a verifier at all.
-    if ((c.cost?.count ?? 0) > 0) return assignVerdict(c, null);
+    if (wouldSpend(c.cost)) return assignVerdict(c, null);
     if (c.shape === 'pin') return assignVerdict(c, verifyPin(c, { runCommand, config }));
     if (c.shape === 'status-assertion') {
       // The resolved url is derived from config for THIS walk only -- it

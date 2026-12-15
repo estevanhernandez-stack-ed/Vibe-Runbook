@@ -1,6 +1,6 @@
 ---
 name: walk
-description: This skill should be used when the user says "/vibe-runbook:walk", "walk my runbook", "is my runbook still true", or wants a runbook verified against a running system. A walk runs the commands the runbook names, after listing them and getting a yes, and sends the environment's token to the environment's own urls. It never spends.
+description: This skill should be used when the user says "/vibe-runbook:walk", "walk my runbook", "is my runbook still true", or wants a runbook verified against a running system. A walk runs the commands the runbook names, after listing them and getting a yes, and sends the environment's token to the environment's own urls. It skips every claim whose heading says it spends.
 ---
 
 # vibe-runbook walk
@@ -19,8 +19,12 @@ user has to know about before it starts:
   bearer header, and only to urls on that environment's own origin (step 1
   below).
 
-It never spends. The engine itself writes only its own claims cache; what a
-pin command does is up to the command, which is why the list comes first.
+It never runs a claim whose heading says it spends. That check reads headings
+only: a cost stated in body text, or not stated at all, is not recognized, and
+its command is on the list. If a listed command looks as though it bills or
+writes, say so when you show the list. The engine itself writes only its own
+claims cache; what a pin command does is up to the command, which is why the
+list comes first.
 
 ## First, every time: show the commands and get a yes
 
@@ -108,8 +112,9 @@ What the engine does, and what you are responsible for reading back:
    command, which is the list the user approved above. Each command runs
    with every `VIBE_RUNBOOK_*_TOKEN` variable removed from its environment,
    so a pin command cannot read the environment's token.
-4. Assign verdicts. Receipts become QUESTION, humans become HUMAN, anything
-   that would cost money becomes SPENDS and is not run.
+4. Assign verdicts. Receipts become QUESTION, humans become HUMAN, and any
+   claim under a heading that mentions spending becomes SPENDS and is not run,
+   unless the heading plainly says there is none (`· no spend`).
 5. Render the report. It states both coverage fractions, lists every claim
    under its shape with the evidence behind its verdict, names what a full walk
    would have cost, and offers both exits.
