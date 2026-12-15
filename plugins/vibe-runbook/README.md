@@ -8,7 +8,7 @@ It can also draft the runbook. `/vibe-runbook:author` inspects your app and writ
 
 Every walk reports six verdicts: `PASS`, `FAIL`, `BLOCKED`, `SPENDS`, `HUMAN`, `QUESTION`. A missing credential stops the walk with the exact ask. It does not fall back to your local machine.
 
-`SPENDS` depends on what your runbook says. A claim is skipped when its heading puts a number on the cost, such as `· spends 2 credits`. A heading that says only `spends money`, or a cost in the body text, is not recognized. Read the command list for those before you say yes.
+`SPENDS` depends on what your headings say. A claim is skipped when its heading, or the heading of a section around it, mentions spending: `· spends 2 credits`, `· spends money`, `· costs $2`. Write `· no spend` on a section that is free. A cost in the body text, or one the runbook never mentions, is not recognized. Read the command list for those before you say yes.
 
 ## Commands
 

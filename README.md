@@ -2,8 +2,9 @@
 
 Your runbook says "do X and you will see W." Nothing checks whether that is still
 true. Vibe Runbook reads a runbook, classifies every claim in it, and walks the ones
-a machine can walk against an environment you name — read-only, and it never
-spends. It can also draft the runbook in the first place, from what a repository
+a machine can walk against an environment you name. It lists the commands it would
+run and waits for your yes, and it skips every claim whose heading says it spends.
+It can also draft the runbook in the first place, from what a repository
 can actually prove about the app, and asks by name for everything it cannot.
 
 ## What it does
@@ -49,7 +50,7 @@ can actually prove about the app, and asks by name for everything it cannot.
 |---|---|
 | `/vibe-runbook` (bare) | State-aware router. Reads what exists (a cached scan, a config, a runbook) and recommends one next move. Never walks or writes on its own. |
 | `/vibe-runbook:scan` | Inventory a runbook's claims and classify each one. |
-| `/vibe-runbook:walk` | Walk a runbook against a named environment. Read-only, never spends. `--env` is required. |
+| `/vibe-runbook:walk` | Walk a runbook against a named environment. Lists the commands first and runs them only after you say yes. Skips every claim whose heading says it spends. `--env` is required. |
 | `/vibe-runbook:remediate` | Rewrite a stale pin as the command that answers it, or the list it summarized. |
 | `/vibe-runbook:author` | Inspect an app and write an operations runbook that verifies itself. |
 | `/vibe-runbook:vitals` | Health of the local vibe-runbook state. |
@@ -72,7 +73,7 @@ your repo. `--env` is required on `walk` and gates every live probe on `author`.
 | `PASS` | The claim was checked and holds. |
 | `FAIL` | The claim was checked and does not hold. The report prints the claim, its shape, and what was observed. |
 | `BLOCKED` | The check could not run, and the report says exactly what it needs (a credential, a reachable host). |
-| `SPENDS` | The check would cost something (an API call that bills, a write). Reported with what a full walk would cost; never run. |
+| `SPENDS` | The claim's heading says it costs something, such as `· spends 2 credits` or `· spends money`. Reported with what a full walk would cost; never run. |
 | `HUMAN` | Only a person can verify this. |
 | `QUESTION` | The runbook does not say enough to check. Asked, not guessed. |
 
@@ -83,7 +84,7 @@ All earned by a cowpath walk, none negotiable:
 1. **A receipt is never failed.** Past-tense coverage records drift because the world moved.
 2. **Credential preflight hard-stops.** A missing credential is `BLOCKED` with the exact ask, never a fallback to a local environment.
 3. **Enumeration is mechanical and exhaustive.** Never sample. Always `checked N of M enumerated`.
-4. **Nothing spends.** Report `SPENDS` and what a full walk would cost.
+4. **A claim marked as spending is never run.** Report `SPENDS` and what a full walk would cost. The mark is the heading's own wording, so a cost the runbook never puts in a heading is not seen. The command list and your yes cover that case.
 5. **Never print a secret.** Shapes, statuses and counts only.
 6. **The contract source beats the guess.** When the runbook is ambiguous about an interface, read the route table or client definition.
 7. **Probe write guards safely.** Send a request that fails validation against a resource that does not exist: 401 verifies the guard, 422 is itself the finding, neither writes.
@@ -109,6 +110,8 @@ All earned by a cowpath walk, none negotiable:
 
 ## Known limits
 
+- **The spending check reads headings only.** A cost stated in body text, or not
+  stated at all, is not recognized. Read the command list before you say yes.
 - **Author's un-derivable residue is large.** Most of a real operations runbook is
   not in the repository. Expect questions, not a finished document.
 - **Session logging is not wired yet.** The data home is resolved and never written
@@ -123,14 +126,15 @@ All earned by a cowpath walk, none negotiable:
 
 ## Data home
 
-State lives centrally, never inside the project it walks: `${CLAUDE_PLUGIN_DATA}`,
-else `~/.claude/plugins/data/vibe-runbook/`, else a loud failure rather than a
-silent write to the wrong place (`engine/datahome.mjs`).
+The scan cache and your config live in the project, under `.vibe-runbook/`. The
+plugin data folder (`${CLAUDE_PLUGIN_DATA}`, else
+`~/.claude/plugins/data/vibe-runbook/`) is reserved for session logs, and nothing
+writes to it yet (`engine/datahome.mjs`).
 
 ## Dual-tenant by design
 
 No 626 branding, personas or dashboard coupling in anything emitted. No telemetry.
-No outbound calls beyond the walk you named. Reports name the runbook and the
+No outbound calls beyond the walk or the `author --env` run you named. Reports name the runbook and the
 environment, nothing about who owns them.
 
 ## Part of the Vibe ecosystem

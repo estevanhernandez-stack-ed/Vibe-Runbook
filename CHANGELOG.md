@@ -5,6 +5,52 @@ All notable changes to vibe-runbook are documented here. Format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The plugin ships from
 `plugins/vibe-runbook/`; `plugin.json` and `package.json` carry the same version.
 
+## [0.2.3] — 2026-12-15
+
+Scan your runbook again after you update. The walk reads a cached scan, and the
+cache written by 0.2.2 misses two of the spending fixes below.
+
+### Fixed
+
+- **A heading that says it spends now stops the command.** The walk skipped a
+  claim only when the heading carried a count it could read: digits, or a word up
+  to five. `· spends money`, `· spends six credits` and `· costs $2` were read as
+  unknown, and the command ran. Now any heading that mentions spending closes the
+  gate, unless it plainly says there is none (`· no spend`, `· costs nothing`).
+- **The note on a section covers its sub-headings**, until a sub-heading carries a
+  note of its own. A `#` comment inside a code block is no longer read as a heading,
+  which used to drop the note above it.
+- **The token goes only to the environment you named.** `walk --env X` sent X's
+  token to every url in `.vibe-runbook/config.json`, whichever host it was on. Now
+  it goes only to urls on the origin of that environment's base url. Any other url
+  is probed without it, and the evidence says so.
+- **`author` reads the manifest vibe-access writes.** It expected a different
+  shape, so on a real `agent-access.json` every route fact came out empty.
+
+### Changed
+
+- **A walk lists its commands and waits for your yes.** 0.2.2 ran every `run:`
+  command in the runbook and every command in `config.pins` without showing them,
+  and called the walk read-only.
+- **`author --env` lists its requests and waits for your yes.** A path with a
+  wildcard or a parameter in it is never requested.
+- **A walk needs a base url to send a token.** It reads `baseUrls.<env>` from
+  `agent-access.json`, then from `.vibe-runbook/config.json`. If neither names one,
+  the token goes nowhere and the walk says so.
+- Pin commands run with every `VIBE_RUNBOOK_*_TOKEN` variable removed from their
+  environment.
+- The README, the skills and the plugin description no longer say the walk is
+  read-only or that it never spends. The check reads headings only. A cost in body
+  text, or one the runbook never states, is not recognized.
+
+### Added
+
+- A README inside the plugin folder, and a listing icon.
+- A root `.claude-plugin/marketplace.json`, so the README's canary install
+  resolves.
+- `scripts/check-plugin.js` reads the frontmatter of every Markdown file in the
+  plugin folder.
+
 ## [0.2.2] — 2026-10-16
 
 ### Fixed
