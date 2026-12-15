@@ -1,3 +1,5 @@
+import { wouldSpend } from './cost.mjs';
+
 // Shapes that are never verified, and what they report instead. A receipt is
 // past-tense evidence of what was tested; it drifts because the world moved,
 // not because the doc lied. Failing it is the noise that gets the tool muted.
@@ -7,7 +9,7 @@ export function assignVerdict(claim, checkResult) {
   const fixed = NEVER_WALKED[claim.shape];
   if (fixed) return { ...claim, verdict: fixed, checkedAt: null };
 
-  if ((claim.cost?.count ?? 0) > 0) {
+  if (wouldSpend(claim.cost)) {
     return { ...claim, verdict: 'SPENDS', evidence: null, checkedAt: null };
   }
   // checkedAt is cleared on both BLOCKED paths, not just left alone (Fix 10,
